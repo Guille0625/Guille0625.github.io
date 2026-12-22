@@ -6,5 +6,4 @@ Web personal de marca: datos, backend, infraestructura y coordinación de equipo
 
 - HTML, CSS y JavaScript sin frameworks
 - Bilingüe (ES/EN) y con modo oscuro
-- Blog: [Del commit al servidor](blog/del-commit-al-servidor.html)
 - Publicada con GitHub Pages
