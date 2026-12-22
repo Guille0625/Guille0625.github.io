@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="es" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Del commit al servidor: CI/CD con Docker, Nginx y GitHub Actions · Guillermo Robledo</title>
+<meta name="description" content="Cómo publico las aplicaciones de la Delegación de Alumnos sin tocar el servidor a mano, y por qué esto también es ingeniería de datos.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='%2314213D'/><circle cx='32' cy='32' r='12' fill='%23F2B630'/></svg>">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;600&family=JetBrains+Mono:wght@500&display=swap">
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/main.js"></script>
+</head>
+<body>
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="../index.html"><span class="dot"></span>Guillermo Robledo</a>
+    <nav class="nav" aria-label="Principal">
+      <a href="../index.html#sobre-mi"><span class="es">Sobre mí</span><span class="en">About</span></a>
+      <a href="../index.html#proyectos"><span class="es">Proyectos</span><span class="en">Projects</span></a>
+      <a href="../index.html#cv">CV</a>
+      <a href="../index.html#blog">Blog</a>
+      <a href="../index.html#contacto"><span class="es">Contacto</span><span class="en">Contact</span></a>
+    </nav>
+    <div class="tools">
+      <button class="btn-icon" id="lang-btn" type="button" aria-label="Cambiar idioma / Change language">EN</button>
+      <button class="btn-icon" id="theme-btn" type="button" aria-label="Modo oscuro / Dark mode">☾</button>
+      <button class="btn-icon menu-btn" id="menu-btn" type="button" aria-label="Menú / Menu">☰</button>
+    </div>
+  </div>
+</header>
+
+<main class="article">
+  <a class="back" href="../index.html#blog">← <span class="es">Volver al blog</span><span class="en">Back to the blog</span></a>
+  <p class="eyebrow">Blog · <span class="es">Ingeniería de datos y DevOps</span><span class="en">Data engineering &amp; DevOps</span></p>
+  <h1>Del commit al servidor: CI/CD con Docker, Nginx y GitHub Actions</h1>
+  <p class="meta">Guillermo Robledo · 22 dic 2026 · <span class="es">7 min de lectura</span><span class="en">7 min read · this post is in Spanish</span></p>
+
+  <p>En la Delegación de Alumnos de la ETSIST mantengo varias aplicaciones que usan los estudiantes y la propia Delegación: un calendario compartido, una web para comprobar la compatibilidad horaria, la gestión del servicio de impresiones… Todas viven en el mismo servidor y todas dependen de una fuente de datos común. Cuando algo cambia, tiene que llegar a producción sin romper lo demás.</p>
+  <p>Sin automatizar, «desplegar» significa entrar al servidor, descargar el código nuevo y reiniciar cosas a mano. Funciona hasta que deja de funcionar: un paso olvidado, una versión distinta en local que en el servidor, una dependencia que nadie apuntó. En esta entrada cuento cómo lo he automatizado, paso a paso, y por qué creo que esto es tan ingeniería de datos como escribir una consulta SQL.</p>
+
+  <h2>El problema: la parte que nadie ve</h2>
+  <p>Cuando se habla de ingeniería de datos se piensa en modelar, transformar y analizar. Pero un dato bien modelado no sirve de nada si la aplicación que lo enseña no está en marcha, o si cada actualización es un riesgo. La última milla, llevar el código y los datos a un sitio donde la gente los pueda usar, es parte del ciclo de vida del dato.</p>
+  <p>Mis requisitos eran sencillos de decir:</p>
+  <ul>
+    <li>Que cada aplicación se ejecute igual en mi ordenador y en el servidor.</li>
+    <li>Que varias aplicaciones convivan en un mismo servidor sin pisarse.</li>
+    <li>Que publicar una versión nueva no dependa de acordarme de diez pasos.</li>
+    <li>Que si algo falla, falle antes de llegar a producción.</li>
+  </ul>
+
+  <h2>La pieza 1: Docker y Docker Compose</h2>
+  <p>Cada aplicación se empaqueta en una imagen de Docker: el código, sus dependencias y la forma de arrancarla. La imagen es la misma en todas partes, así que se acabó el «en mi máquina funciona».</p>
+  <p>Encima, Docker Compose describe en un único archivo qué contenedores forman cada servicio y cómo se conectan. Un ejemplo simplificado:</p>
+<pre><code>services:
+  app:
+    image: ghcr.io/usuario/mi-app:latest
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - ./datos:/app/datos
+  # cada aplicación expone su puerto solo dentro de la red de Docker
+</code></pre>
+  <p>Con esto, actualizar un servicio se reduce a descargar la imagen nueva y recrear el contenedor. Los datos persisten en un volumen, fuera del contenedor, así que una actualización no se lleva por delante la información.</p>
+
+  <h2>La pieza 2: Nginx como proxy inverso</h2>
+  <p>Tener varias aplicaciones en un servidor plantea una pregunta: cuando llega una petición, ¿a cuál va? Ahí entra Nginx como proxy inverso. Es la única puerta de entrada: recibe todas las peticiones y las reparte según el dominio o la ruta al contenedor que corresponda.</p>
+<pre><code>server {
+    server_name app.ejemplo.es;
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+}
+</code></pre>
+  <p>Así las aplicaciones no se exponen directamente a Internet, y añadir una nueva es añadir un bloque más.</p>
+
+  <h2>La pieza 3: GitHub Actions, el que hace el trabajo</h2>
+  <p>La última pieza une todo. Cada vez que subo cambios a la rama principal del repositorio, GitHub Actions ejecuta un flujo automático:</p>
+  <div class="flow"><span>git push</span><em>→</em><span><span class="es">pruebas</span><span class="en">tests</span></span><em>→</em><span><span class="es">construir imagen</span><span class="en">build image</span></span><em>→</em><span><span class="es">publicar imagen</span><span class="en">push image</span></span><em>→</em><span><span class="es">desplegar</span><span class="en">deploy</span></span></div>
+  <p>Un esqueleto del flujo, simplificado:</p>
+<pre><code>name: deploy
+on:
+  push:
+    branches: [main]
+jobs:
+  build-test-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pruebas
+        run: make test
+      - name: Construir y publicar la imagen
+        run: |
+          docker build -t ghcr.io/usuario/mi-app:latest .
+          docker push ghcr.io/usuario/mi-app:latest
+      - name: Desplegar en el servidor
+        run: ssh despliegue@servidor "cd /srv/mi-app &amp;&amp; docker compose pull &amp;&amp; docker compose up -d"
+</code></pre>
+  <p>Lo importante es el orden: si las pruebas fallan, el flujo se para y nada llega al servidor. Los secretos (claves, contraseñas) nunca van en el código: se guardan como secretos del repositorio y el flujo los recibe al ejecutarse.</p>
+
+  <h2>Por qué esto es ingeniería de datos</h2>
+  <p>Un pipeline de CI/CD y un pipeline de datos se parecen más de lo que parece. Los dos son una cadena de pasos automáticos, reproducibles y con controles de calidad entre medias:</p>
+  <ul>
+    <li><b>Reproducibilidad.</b> Igual que una transformación de datos debe dar el mismo resultado cada vez, una imagen de Docker se comporta igual en cualquier sitio.</li>
+    <li><b>Validación antes de publicar.</b> Las pruebas cumplen el mismo papel que las comprobaciones de calidad de datos: parar el error antes de que llegue al usuario.</li>
+    <li><b>Separar datos y código.</b> Los volúmenes mantienen los datos a salvo aunque cambie la aplicación, igual que en un buen diseño se separan almacenamiento y procesamiento.</li>
+    <li><b>Automatizar lo repetitivo.</b> Lo que se hace a mano se acaba haciendo mal; lo que se automatiza se puede auditar.</li>
+  </ul>
+  <blockquote>Una aplicación no está terminada cuando compila: está terminada cuando la gente la puede usar, y cuando se puede actualizar sin miedo.</blockquote>
+
+  <h2>Lo que he aprendido</h2>
+  <ol>
+    <li><b>Empezar simple.</b> Un servidor, Docker Compose y un flujo de GitHub Actions bastan para muchísimos proyectos. No hace falta Kubernetes para una delegación de alumnos.</li>
+    <li><b>Documentar el despliegue en el propio repositorio.</b> El flujo de Actions es, a la vez, la documentación de cómo se publica la aplicación.</li>
+    <li><b>Pensar en quien viene detrás.</b> Las delegaciones cambian de personas cada pocos años. Un despliegue automático es la mejor forma de que lo que construyo siga funcionando cuando yo ya no esté.</li>
+  </ol>
+  <p>Si estás montando algo parecido para tu asociación, tu proyecto de clase o tu TFG y te atascas, <a href="../index.html#contacto">escríbeme</a>: traedme cualquier problema TIC.</p>
+</main>
+
+<footer class="foot">
+  <div class="wrap">
+    <span>© <span id="year">2026</span> Guillermo Robledo</span>
+    <a href="../index.html">← <span class="es">Volver al inicio</span><span class="en">Back home</span></a>
+  </div>
+</footer>
+</body>
+</html>
